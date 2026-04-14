@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>INFORM-RISK Spatial MCE</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <main class="layout mode-inputs" id="splitLayout">
+      <section class="panel inputs-panel">
+        <div class="inputs-header">
+          <h1>INFORM-RISK Spatial Multi-Criteria Evaluation</h1>
+          <p class="sub">
+            Upload a vector file (<code>.zip</code> shapefile or <code>.geojson</code>), visually build the tree, then compute
+            Vulnerability, Lack of Coping Capacity, and Risk.
+          </p>
+
+          <div class="row">
+            <label for="shapeFile">Vector dataset</label>
+            <input id="shapeFile" type="file" accept=".zip,.geojson,.json" />
+          </div>
+
+          <div class="row row-inline">
+            <label>
+              <input id="useDemoData" type="checkbox" checked />
+              use demo GeoJSON when no file is selected
+            </label>
+            <label>
+              <input id="includeGeojson" type="checkbox" checked />
+              include GeoJSON in response
+            </label>
+            <button id="downloadBtn" disabled>Download GeoJSON</button>
+          </div>
+
+          <div class="row actions">
+            <button id="loadDefaultBtn">Load INFORM Default Config</button>
+            <button id="runBtn">Run Calculation</button>
+          </div>
+        </div>
+
+        <details id="treePanel" class="tree-panel" open>
+          <summary class="panel-summary">Inputs & Trees</summary>
+
+          <div class="tree-board">
+            <div class="tree-box">
+              <h3>INFORM Risk Tree</h3>
+              <p class="hint">Click nodes to edit. The tree shows hazard, vulnerability, and coping capacity.</p>
+              <div class="tree-viz" id="informTreeViz"></div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize panels"></div>
+
+      <section class="panel results-panel" id="resultsPanel">
+        <div class="row-inline">
+          <h2>Results</h2>
+          <button id="downloadResultsBtn" disabled type="button" class="tiny-btn">Download GeoJSON</button>
+          <button id="editInputsBtn" type="button" class="tiny-btn">Edit Inputs</button>
+        </div>
+        <pre id="messages">Waiting for input...</pre>
+        <div id="summary"></div>
+        <div id="preview"></div>
+      </section>
+    </main>
+
+    <div id="nodeModal" class="modal" aria-hidden="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="nodeModalTitle">Edit Node</h3>
+          <button id="nodeModalClose" type="button" class="tiny-btn">Close</button>
+        </div>
+        <div id="nodeModalBody"></div>
+        <div class="modal-actions">
+          <button id="nodeModalDelete" type="button" class="tiny-btn danger-btn">Delete Node</button>
+        </div>
+      </div>
+    </div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>
