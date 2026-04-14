@@ -1,2 +1,10 @@
 Documents/
 Sample Data/
+*.pyc
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+*.log
+*.csv
+*.xlsx
+*.json
