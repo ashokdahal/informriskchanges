@@ -10,12 +10,17 @@ const downloadBtn = document.getElementById("downloadBtn");
 const downloadResultsBtn = document.getElementById("downloadResultsBtn");
 const informTreeVizEl = document.getElementById("informTreeViz");
 const treePanelEl = document.getElementById("treePanel");
+const globalControlsEl = document.getElementById("globalControls");
 const editInputsBtn = document.getElementById("editInputsBtn");
 const nodeModalEl = document.getElementById("nodeModal");
 const nodeModalTitleEl = document.getElementById("nodeModalTitle");
 const nodeModalBodyEl = document.getElementById("nodeModalBody");
 const nodeModalCloseEl = document.getElementById("nodeModalClose");
 const nodeModalDeleteEl = document.getElementById("nodeModalDelete");
+const scoringModalEl = document.getElementById("scoringModal");
+const scoringModalTitleEl = document.getElementById("scoringModalTitle");
+const scoringModalBodyEl = document.getElementById("scoringModalBody");
+const scoringModalCloseEl = document.getElementById("scoringModalClose");
 const splitLayoutEl = document.getElementById("splitLayout");
 const splitterEl = document.getElementById("splitter");
 const resultsPanelEl = document.getElementById("resultsPanel");
@@ -31,6 +36,7 @@ const state = {
   dragUid: null,
   treeUi: {},
   uiNodes: {},
+  scoringModalView: null,
 };
 const TREE_KEYS = ["vulnerability_tree", "lack_of_coping_capacity_tree"];
 const UI_UIDS = {
@@ -63,6 +69,118 @@ function nextUid() {
   return uid;
 }
 
+function rescaleBetweenRanges(value, oldMin, oldMax, nextMin, nextMax) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return num;
+  if (!Number.isFinite(oldMin) || !Number.isFinite(oldMax) || Math.abs(oldMax - oldMin) < 1e-9) {
+    return nextMin + (nextMax - nextMin) / 2;
+  }
+  const t = (num - oldMin) / (oldMax - oldMin);
+  return nextMin + (nextMax - nextMin) * t;
+}
+
+function buildDefaultRiskCategories(outMin = 1, outMax = 5) {
+  const min = Number.isFinite(Number(outMin)) ? Number(outMin) : 1;
+  const max = Number.isFinite(Number(outMax)) ? Number(outMax) : 5;
+  const span = Math.abs(max - min) < 1e-9 ? 1 : max - min;
+  const q1 = min + span * 0.2;
+  const q2 = min + span * 0.4;
+  const q3 = min + span * 0.6;
+  const q4 = min + span * 0.8;
+  return [
+    { label: "Very Low", min, max: q1 },
+    { label: "Low", min: q1, max: q2 },
+    { label: "Medium", min: q2, max: q3 },
+    { label: "High", min: q3, max: q4 },
+    { label: "Very High", min: q4, max },
+  ];
+}
+
+function ensureScoringSchema(cfg) {
+  const hazardNorm = cfg?.hazard_exposure?.normalization || {};
+  const inferredMin = Number.isFinite(Number(cfg?.scoring?.out_min))
+    ? Number(cfg.scoring.out_min)
+    : Number.isFinite(Number(hazardNorm.out_min))
+    ? Number(hazardNorm.out_min)
+    : 1;
+  const inferredMax = Number.isFinite(Number(cfg?.scoring?.out_max))
+    ? Number(cfg.scoring.out_max)
+    : Number.isFinite(Number(hazardNorm.out_max))
+    ? Number(hazardNorm.out_max)
+    : 5;
+
+  cfg.scoring = cfg.scoring || {};
+  cfg.scoring.out_min = inferredMin;
+  cfg.scoring.out_max = inferredMax === inferredMin ? inferredMin + 1 : inferredMax;
+  cfg.scoring.categories = Array.isArray(cfg.scoring.categories) && cfg.scoring.categories.length
+    ? cfg.scoring.categories.map((category, idx) => ({
+        label: String(category?.label || `Risk Category ${idx + 1}`),
+        min: Number.isFinite(Number(category?.min)) ? Number(category.min) : inferredMin,
+        max: Number.isFinite(Number(category?.max)) ? Number(category.max) : inferredMax,
+      }))
+    : buildDefaultRiskCategories(cfg.scoring.out_min, cfg.scoring.out_max);
+}
+
+function getGlobalScoreRange() {
+  const outMin = Number.isFinite(Number(state.config?.scoring?.out_min)) ? Number(state.config.scoring.out_min) : 1;
+  const outMax = Number.isFinite(Number(state.config?.scoring?.out_max)) ? Number(state.config.scoring.out_max) : 5;
+  return { outMin, outMax };
+}
+
+function applyGlobalRangeToNode(node, oldMin, oldMax, nextMin, nextMax) {
+  if (!node) return;
+  if (Array.isArray(node.children)) {
+    node.children.forEach((child) => applyGlobalRangeToNode(child, oldMin, oldMax, nextMin, nextMax));
+    return;
+  }
+  const indicator = node.indicator || {};
+  if (indicator.type === "numeric" && indicator.normalization) {
+    indicator.normalization.out_min = nextMin;
+    indicator.normalization.out_max = nextMax;
+    return;
+  }
+  if (indicator.type === "categorical" && indicator.categorical) {
+    const cat = indicator.categorical;
+    const currentOutMin = Number.isFinite(Number(cat.out_min)) ? Number(cat.out_min) : oldMin;
+    const currentOutMax = Number.isFinite(Number(cat.out_max)) ? Number(cat.out_max) : oldMax;
+    if (cat.mode === "explicit_scores" && cat.scores && typeof cat.scores === "object") {
+      Object.keys(cat.scores).forEach((key) => {
+        cat.scores[key] = rescaleBetweenRanges(cat.scores[key], currentOutMin, currentOutMax, nextMin, nextMax);
+      });
+      if (cat.default_score !== undefined) {
+        cat.default_score = rescaleBetweenRanges(cat.default_score, currentOutMin, currentOutMax, nextMin, nextMax);
+      }
+    }
+    cat.out_min = nextMin;
+    cat.out_max = nextMax;
+  }
+}
+
+function applyGlobalScoreRange(oldMin, oldMax, nextMin, nextMax) {
+  if (!state.config) return;
+  if (![oldMin, oldMax, nextMin, nextMax].every((value) => Number.isFinite(Number(value)))) return;
+  const fromMin = Number(oldMin);
+  const fromMax = Number(oldMax);
+  const toMin = Number(nextMin);
+  const toMax = Number(nextMax);
+  if (Math.abs(toMax - toMin) < 1e-9) return;
+
+  state.config.scoring.out_min = toMin;
+  state.config.scoring.out_max = toMax;
+  if (Array.isArray(state.config.scoring.categories)) {
+    state.config.scoring.categories = state.config.scoring.categories.map((category) => ({
+      ...category,
+      min: rescaleBetweenRanges(category.min, fromMin, fromMax, toMin, toMax),
+      max: rescaleBetweenRanges(category.max, fromMin, fromMax, toMin, toMax),
+    }));
+  }
+  if (state.config.hazard_exposure?.normalization) {
+    state.config.hazard_exposure.normalization.out_min = toMin;
+    state.config.hazard_exposure.normalization.out_max = toMax;
+  }
+  TREE_KEYS.forEach((treeKey) => applyGlobalRangeToNode(state.config[treeKey], fromMin, fromMax, toMin, toMax));
+}
+
 function ensureNodeSchema(node) {
   if (!node._uid) node._uid = nextUid();
   node.id = node.id || node._uid;
@@ -82,7 +200,7 @@ function ensureNodeSchema(node) {
         method: "linear",
         direction: "high_worse",
         out_min: 1,
-        out_max: 100,
+        out_max: 5,
       },
     };
   }
@@ -93,12 +211,12 @@ function ensureNodeSchema(node) {
     node.indicator.normalization.method = node.indicator.normalization.method || "linear";
     node.indicator.normalization.direction = node.indicator.normalization.direction || "high_worse";
     if (node.indicator.normalization.out_min === undefined) node.indicator.normalization.out_min = 1;
-    if (node.indicator.normalization.out_max === undefined) node.indicator.normalization.out_max = 100;
+    if (node.indicator.normalization.out_max === undefined) node.indicator.normalization.out_max = 5;
   } else {
     node.indicator.categorical = node.indicator.categorical || { mode: "explicit_scores", scores: {} };
     node.indicator.categorical.mode = node.indicator.categorical.mode || "explicit_scores";
     if (node.indicator.categorical.out_min === undefined) node.indicator.categorical.out_min = 1;
-    if (node.indicator.categorical.out_max === undefined) node.indicator.categorical.out_max = 100;
+    if (node.indicator.categorical.out_max === undefined) node.indicator.categorical.out_max = 5;
     if (!node.indicator.categorical.scores) node.indicator.categorical.scores = {};
     if (!node.indicator.categorical.categories) node.indicator.categorical.categories = [];
     if (!node.indicator.categorical.comparisons) node.indicator.categorical.comparisons = [];
@@ -117,11 +235,15 @@ function ensureConfigSchema(cfg) {
   cfg.hazard_exposure.normalization.method = cfg.hazard_exposure.normalization.method || "linear";
   cfg.hazard_exposure.normalization.direction = cfg.hazard_exposure.normalization.direction || "high_worse";
   if (cfg.hazard_exposure.normalization.out_min === undefined) cfg.hazard_exposure.normalization.out_min = 1;
-  if (cfg.hazard_exposure.normalization.out_max === undefined) cfg.hazard_exposure.normalization.out_max = 100;
+  if (cfg.hazard_exposure.normalization.out_max === undefined) cfg.hazard_exposure.normalization.out_max = 5;
 
   cfg.risk_aggregation = cfg.risk_aggregation || { method: "weighted_geometric_mean", inputs: [] };
   cfg.risk_aggregation.method = cfg.risk_aggregation.method || "weighted_geometric_mean";
   cfg.risk_aggregation.inputs = Array.isArray(cfg.risk_aggregation.inputs) ? cfg.risk_aggregation.inputs : [];
+
+  ensureScoringSchema(cfg);
+  cfg.hazard_exposure.normalization.out_min = cfg.scoring.out_min;
+  cfg.hazard_exposure.normalization.out_max = cfg.scoring.out_max;
 
   TREE_KEYS.forEach((k) => {
     if (!cfg[k]) {
@@ -133,6 +255,7 @@ function ensureConfigSchema(cfg) {
       };
     }
     ensureNodeSchema(cfg[k]);
+    applyGlobalRangeToNode(cfg[k], cfg.scoring.out_min, cfg.scoring.out_max, cfg.scoring.out_min, cfg.scoring.out_max);
   });
 }
 
@@ -203,6 +326,7 @@ function makeGroupNode() {
 
 function makeLeafNode() {
   const uid = nextUid();
+  const { outMin, outMax } = getGlobalScoreRange();
   return {
     _uid: uid,
     id: `indicator_${uid}`,
@@ -214,8 +338,8 @@ function makeLeafNode() {
       normalization: {
         method: "linear",
         direction: "high_worse",
-        out_min: 1,
-        out_max: 100,
+        out_min: outMin,
+        out_max: outMax,
       },
     },
   };
@@ -317,6 +441,92 @@ function renderColumnSelector({ value = "", globalPath = "", nodeUid = "", nodeP
   return `<select ${attributeString}>${options}</select>`;
 }
 
+function renderGlobalControls() {
+  if (!globalControlsEl || !state.config) return;
+  ensureScoringSchema(state.config);
+  const scoring = state.config.scoring;
+  const categories = Array.isArray(scoring.categories) ? scoring.categories : [];
+  globalControlsEl.innerHTML = `
+    <div class="global-toolbar">
+      <div class="global-toolbar-meta">
+        <div class="global-toolbar-title">Global Scoring</div>
+        <p class="global-controls-note">Range ${esc(formatAxisValue(Number(scoring.out_min)))} to ${esc(
+          formatAxisValue(Number(scoring.out_max))
+        )} • ${categories.length} risk categories</p>
+      </div>
+      <div class="global-toolbar-actions">
+        <button type="button" class="tiny-btn" data-action="open-scoring-modal" data-scoring-view="range">Normalization Range</button>
+        <button type="button" class="tiny-btn" data-action="open-scoring-modal" data-scoring-view="categories">Risk Categories</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderScoringModal(view = "range") {
+  if (!scoringModalEl || !scoringModalBodyEl || !scoringModalTitleEl || !state.config) return;
+  ensureScoringSchema(state.config);
+  const scoring = state.config.scoring;
+  const categories = Array.isArray(scoring.categories) ? scoring.categories : [];
+  state.scoringModalView = view;
+
+  if (view === "categories") {
+    const categoryRows = categories
+      .map(
+        (category, idx) => `
+          <div class="global-category-row">
+            <input data-global-path="scoring.categories.${idx}.label" value="${esc(category.label)}" placeholder="label" />
+            <input data-global-path="scoring.categories.${idx}.min" data-value-type="number" value="${esc(category.min)}" placeholder="min" />
+            <input data-global-path="scoring.categories.${idx}.max" data-value-type="number" value="${esc(category.max)}" placeholder="max" />
+            <button type="button" class="tiny-btn danger-btn" data-action="remove-risk-category" data-category-idx="${idx}">remove</button>
+          </div>
+        `
+      )
+      .join("");
+    scoringModalTitleEl.textContent = "Risk Categories";
+    scoringModalBodyEl.innerHTML = `
+      <div class="global-categories-head">
+        <div class="global-categories-headline">Final risk classes</div>
+        <div class="modal-sub-actions">
+          <button type="button" class="tiny-btn" data-action="reset-risk-categories">Reset categories</button>
+          <button type="button" class="tiny-btn" data-action="add-risk-category">Add Category</button>
+        </div>
+      </div>
+      <p class="global-controls-note">These bands assign the final class for the INFORM risk score.</p>
+      <div class="global-category-row head">
+        <span>Label</span>
+        <span>Min</span>
+        <span>Max</span>
+        <span>Action</span>
+      </div>
+      ${categoryRows}
+    `;
+  } else {
+    scoringModalTitleEl.textContent = "Normalization Range";
+    scoringModalBodyEl.innerHTML = `
+      <p class="global-controls-note">This shared range is applied to Hazard + Exposure and all tree-based scores.</p>
+      <div class="field-grid">
+        <label class="field">Global Min
+          <input data-global-path="scoring.out_min" data-value-type="number" value="${esc(scoring.out_min)}" />
+        </label>
+        <label class="field">Global Max
+          <input data-global-path="scoring.out_max" data-value-type="number" value="${esc(scoring.out_max)}" />
+        </label>
+      </div>
+    `;
+  }
+
+  scoringModalEl.classList.add("open");
+  scoringModalEl.setAttribute("aria-hidden", "false");
+}
+
+function closeScoringModal() {
+  if (!scoringModalEl) return;
+  scoringModalEl.classList.remove("open");
+  scoringModalEl.setAttribute("aria-hidden", "true");
+  state.scoringModalView = null;
+  if (scoringModalBodyEl) scoringModalBodyEl.innerHTML = "";
+}
+
 function renderTable(rows) {
   if (!rows || rows.length === 0) {
     previewEl.innerHTML = "<p>No preview rows returned.</p>";
@@ -332,6 +542,7 @@ function renderTable(rows) {
 
 function renderSummary(summary) {
   const riskCol = summary?.outputs?.risk_index || "inform_risk_index";
+  const riskCategoryCol = summary?.risk_categories?.column || summary?.outputs?.risk_category || "";
   if (!geojsonCache || !geojsonCache.features || geojsonCache.features.length === 0) {
     summaryEl.innerHTML = "<p>No GeoJSON returned. Enable “include GeoJSON in response” to render the map.</p>";
     return;
@@ -344,6 +555,7 @@ function renderSummary(summary) {
       return {
         name: props.name || props.admin_name || props.id || "unknown",
         value: Number.isFinite(value) ? value : null,
+        category: riskCategoryCol ? String(props[riskCategoryCol] || "") : "",
       };
     })
     .filter((row) => row.value !== null);
@@ -358,11 +570,35 @@ function renderSummary(summary) {
       (row) => `
         <div class="risk-item">
           <span class="risk-name">${esc(row.name)}</span>
-          <span class="risk-value">${row.value.toFixed(2)}</span>
+          <span class="risk-item-meta">
+            <span class="risk-value">${row.value.toFixed(2)}</span>
+            ${row.category ? `<span class="risk-chip">${esc(row.category)}</span>` : ""}
+          </span>
         </div>
       `
     )
     .join("");
+  const categorySummary = summary?.risk_categories?.bands?.length
+    ? `
+        <div class="risk-category-summary">
+          ${summary.risk_categories.bands
+            .map((band) => {
+              const label = String(band?.label || "");
+              const count = Number(summary?.risk_categories?.counts?.[label] ?? 0);
+              return `
+                <div class="risk-category-card">
+                  <strong>${esc(label)}</strong>
+                  <div>${count} areas</div>
+                  <div class="risk-category-range">${esc(formatAxisValue(Number(band.min)))} to ${esc(
+                    formatAxisValue(Number(band.max))
+                  )}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+    : "";
 
   summaryEl.innerHTML = `
     <h3>Risk Map</h3>
@@ -374,15 +610,16 @@ function renderSummary(summary) {
           <div class="legend-bar"></div>
           <div class="legend-labels"><span>${min.toFixed(2)}</span><span>${max.toFixed(2)}</span></div>
         </div>
+        ${categorySummary}
         <div class="risk-list">
-          <div class="risk-item"><span class="risk-name">Area</span><span class="risk-value">Value</span></div>
+          <div class="risk-item"><span class="risk-name">Area</span><span class="risk-item-meta"><span class="risk-value">Value</span><span class="risk-chip">Category</span></span></div>
           ${listHtml}
         </div>
       </div>
     </div>
   `;
 
-  renderMapLayer(riskCol, min, max);
+  renderMapLayer(riskCol, min, max, riskCategoryCol);
 }
 
 function ensureMap() {
@@ -412,7 +649,7 @@ function colorForValue(value, min, max) {
   return `hsl(${hue}, 70%, 45%)`;
 }
 
-function renderMapLayer(riskCol, min, max) {
+function renderMapLayer(riskCol, min, max, riskCategoryCol = "") {
   const map = ensureMap();
   if (!map) return;
   if (mapLayer) {
@@ -431,9 +668,12 @@ function renderMapLayer(riskCol, min, max) {
     onEachFeature: (feature, layer) => {
       const props = feature.properties || {};
       const value = Number(props[riskCol]);
+      const category = riskCategoryCol ? props[riskCategoryCol] : "";
       const label = props.name || props.admin_name || props.id || "area";
       const display = Number.isFinite(value) ? value.toFixed(2) : "n/a";
-      layer.bindPopup(`<strong>${esc(label)}</strong><br/>${esc(riskCol)}: ${display}`);
+      layer.bindPopup(
+        `<strong>${esc(label)}</strong><br/>${esc(riskCol)}: ${display}${category ? `<br/>Category: ${esc(category)}` : ""}`
+      );
     },
   }).addTo(map);
   try {
@@ -467,92 +707,232 @@ function renderNormPlotBlock(kind, nodeUid = null) {
     <div class="norm-plot" data-kind="${kind}" ${nodeUid ? `data-node-uid="${nodeUid}"` : ""}>
       <div class="norm-plot-title">Normalization preview</div>
       <div class="norm-plot-canvas"></div>
+      <div class="norm-plot-note">Bottom axis: raw data values. Top axis: normalized input. Left axis: output score.</div>
     </div>
   `;
 }
 
-function applyNormalizationCurve(x, norm) {
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+
+function toFiniteNumber(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatAxisValue(value) {
+  if (!Number.isFinite(value)) return "";
+  const abs = Math.abs(value);
+  if (abs >= 10000 || (abs > 0 && abs < 0.01)) return value.toExponential(2);
+  if (abs >= 100) return value.toFixed(0);
+  if (abs >= 10) return value.toFixed(1).replace(/\.0$/, "");
+  return value.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
+}
+
+function extractNumericValues(values) {
+  if (!Array.isArray(values)) return [];
+  const numeric = [];
+  values.forEach((value) => {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) numeric.push(parsed);
+  });
+  return numeric;
+}
+
+function getPlotDomain(norm, values) {
+  const numeric = extractNumericValues(values);
+  const dataMin = numeric.length ? d3.min(numeric) : null;
+  const dataMax = numeric.length ? d3.max(numeric) : null;
+  let normMin = toFiniteNumber(norm?.min);
+  let normMax = toFiniteNumber(norm?.max);
+
+  if (normMin === null) normMin = dataMin;
+  if (normMax === null) normMax = dataMax;
+
+  const rawCandidates = [dataMin, dataMax, normMin, normMax].filter((value) => Number.isFinite(value));
+  let rawMin = rawCandidates.length ? d3.min(rawCandidates) : 0;
+  let rawMax = rawCandidates.length ? d3.max(rawCandidates) : 1;
+
+  if (!Number.isFinite(normMin)) normMin = rawMin;
+  if (!Number.isFinite(normMax)) normMax = rawMax;
+
+  if (Math.abs(normMax - normMin) < 1e-9) {
+    normMax = normMin + 1;
+    rawMax = Math.max(rawMax, normMax);
+  }
+  if (Math.abs(rawMax - rawMin) < 1e-9) {
+    rawMin -= 0.5;
+    rawMax += 0.5;
+  }
+
+  return { numeric, normMin, normMax, rawMin, rawMax };
+}
+
+function normalizeRawValue(rawValue, domain) {
+  const span = domain.normMax - domain.normMin;
+  if (!Number.isFinite(rawValue) || !Number.isFinite(span) || Math.abs(span) < 1e-9) return 0;
+  return clamp01((rawValue - domain.normMin) / span);
+}
+
+function applyNormalizationCurveBase(x, norm) {
   const method = (norm?.method || "linear").toLowerCase();
-  let y = x;
+  const z = norm?.direction === "low_worse" ? 1 - x : x;
+  let y = z;
   if (method === "log") {
     const alpha = Number.isFinite(Number(norm?.alpha)) ? Number(norm.alpha) : 9;
-    y = Math.log(1 + alpha * x) / Math.log(1 + alpha);
+    y = Math.log(1 + alpha * z) / Math.log(1 + alpha);
   } else if (method === "exp") {
     const alpha = Number.isFinite(Number(norm?.alpha)) ? Number(norm.alpha) : 3;
-    y = (Math.exp(alpha * x) - 1) / (Math.exp(alpha) - 1);
+    y = (Math.exp(alpha * z) - 1) / (Math.exp(alpha) - 1);
   } else if (method === "gaussian") {
     const mu = Number.isFinite(Number(norm?.mu)) ? Number(norm.mu) : 0.5;
     const sigma = Number.isFinite(Number(norm?.sigma)) ? Number(norm.sigma) : 0.2;
-    const z = (x - mu) / (sigma || 0.2);
-    y = Math.exp(-0.5 * z * z);
+    const dz = (z - mu) / (sigma || 0.2);
+    y = Math.exp(-0.5 * dz * dz);
   } else if (method === "sigmoid") {
     const k = Number.isFinite(Number(norm?.k)) ? Number(norm.k) : 10;
     const x0 = Number.isFinite(Number(norm?.x0)) ? Number(norm.x0) : 0.5;
-    y = 1 / (1 + Math.exp(-k * (x - x0)));
+    y = 1 / (1 + Math.exp(-k * (z - x0)));
   }
-  if (norm?.direction === "low_worse") y = 1 - y;
-  if (!Number.isFinite(y)) y = 0;
-  if (y < 0) y = 0;
-  if (y > 1) y = 1;
-  return y;
+  return Number.isFinite(y) ? y : 0;
+}
+
+function createNormalizationMapper(norm, domain) {
+  const method = (norm?.method || "linear").toLowerCase();
+  if (method !== "gaussian") {
+    return (x) => clamp01(applyNormalizationCurveBase(x, norm));
+  }
+
+  const referenceInputs = domain.numeric.length
+    ? domain.numeric.map((value) => normalizeRawValue(value, domain))
+    : d3.range(0, 1.001, 0.01);
+  const referenceValues = referenceInputs.map((value) => applyNormalizationCurveBase(value, norm));
+  const refMin = d3.min(referenceValues) ?? 0;
+  const refMax = d3.max(referenceValues) ?? 1;
+
+  return (x) => clamp01((applyNormalizationCurveBase(x, norm) - refMin) / (refMax - refMin + 1e-9));
+}
+
+function buildHistogramBins(numeric, domain, count) {
+  const bins = new Array(count).fill(0);
+  if (!numeric.length) return bins;
+  const span = domain.rawMax - domain.rawMin;
+  if (!Number.isFinite(span) || Math.abs(span) < 1e-9) {
+    bins[0] = numeric.length;
+    return bins;
+  }
+  numeric.forEach((value) => {
+    const idx = Math.min(count - 1, Math.max(0, Math.floor(((value - domain.rawMin) / span) * count)));
+    bins[idx] += 1;
+  });
+  return bins;
+}
+
+function drawXAxisTicks(ticks, toPx, axisY, tickDirection, formatter) {
+  return ticks
+    .map((tick) => {
+      const px = toPx(tick);
+      return `
+        <line x1="${px.toFixed(2)}" y1="${axisY}" x2="${px.toFixed(2)}" y2="${(axisY + tickDirection * 5).toFixed(
+        2
+      )}" stroke="#aabcc2" />
+        <text x="${px.toFixed(2)}" y="${(axisY + tickDirection * 16).toFixed(
+        2
+      )}" font-size="10" fill="#55656b" text-anchor="middle">${esc(formatter(tick))}</text>
+      `;
+    })
+    .join("");
 }
 
 function drawNormalizationPlot(container, norm, values = null) {
-  const width = 320;
-  const height = 150;
-  const pad = 24;
-  const innerW = width - pad * 2;
-  const innerH = height - pad * 2;
-  let bins = [];
-  if (Array.isArray(values) && values.length > 1) {
-    const numeric = values.map((v) => Number(v)).filter((v) => Number.isFinite(v));
-    if (numeric.length > 1) {
-      const vmin = Math.min(...numeric);
-      const vmax = Math.max(...numeric);
-      if (vmax > vmin) {
-        const binCount = 16;
-        bins = new Array(binCount).fill(0);
-        numeric.forEach((v) => {
-          const t = (v - vmin) / (vmax - vmin);
-          const idx = Math.min(binCount - 1, Math.max(0, Math.floor(t * binCount)));
-          bins[idx] += 1;
-        });
-      }
-    }
-  }
+  const width = 360;
+  const height = 220;
+  const margin = { top: 38, right: 16, bottom: 42, left: 56 };
+  const innerW = width - margin.left - margin.right;
+  const innerH = height - margin.top - margin.bottom;
+  const domain = getPlotDomain(norm, values);
+  const mapper = createNormalizationMapper(norm, domain);
+  const outMin = toFiniteNumber(norm?.out_min) ?? 1;
+  const outMax = toFiniteNumber(norm?.out_max) ?? 5;
+  const scoreSpan = Math.abs(outMax - outMin) < 1e-9 ? 1 : outMax - outMin;
+  const binCount = 16;
+  const bins = buildHistogramBins(domain.numeric, domain, binCount);
+  const maxBin = d3.max(bins) ?? 0;
+
+  const rawToPx = (rawValue) => margin.left + ((rawValue - domain.rawMin) / (domain.rawMax - domain.rawMin)) * innerW;
+  const scoreToPy = (scoreValue) => height - margin.bottom - ((scoreValue - outMin) / scoreSpan) * innerH;
+
   const points = [];
-  for (let i = 0; i <= 100; i += 1) {
-    const x = i / 100;
-    const y = applyNormalizationCurve(x, norm);
-    const px = pad + x * innerW;
-    const py = height - pad - y * innerH;
-    points.push([px, py]);
+  for (let i = 0; i <= 120; i += 1) {
+    const rawValue = domain.rawMin + ((domain.rawMax - domain.rawMin) * i) / 120;
+    const normalizedValue = normalizeRawValue(rawValue, domain);
+    const scoreValue = outMin + (outMax - outMin) * mapper(normalizedValue);
+    points.push([rawToPx(rawValue), scoreToPy(scoreValue)]);
   }
-  const path = points.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(" ");
-  const maxBin = bins.length ? Math.max(...bins) : 0;
+  const path = points.map((point, idx) => `${idx === 0 ? "M" : "L"}${point[0].toFixed(2)},${point[1].toFixed(2)}`).join(" ");
   const bars = bins
-    .map((count, i) => {
-      const bw = innerW / bins.length;
-      const bx = pad + i * bw;
-      const h = maxBin > 0 ? (count / maxBin) * innerH : 0;
-      const by = height - pad - h;
-      return `<rect x="${bx.toFixed(2)}" y="${by.toFixed(2)}" width="${(bw * 0.9).toFixed(
+    .map((count, idx) => {
+      const rawStart = domain.rawMin + ((domain.rawMax - domain.rawMin) * idx) / binCount;
+      const rawEnd = domain.rawMin + ((domain.rawMax - domain.rawMin) * (idx + 1)) / binCount;
+      const x = rawToPx(rawStart);
+      const nextX = rawToPx(rawEnd);
+      const barHeight = maxBin > 0 ? (count / maxBin) * innerH : 0;
+      return `<rect x="${(x + 1).toFixed(2)}" y="${(height - margin.bottom - barHeight).toFixed(2)}" width="${Math.max(
+        1,
+        nextX - x - 2
+      ).toFixed(2)}" height="${barHeight.toFixed(2)}" rx="2" fill="rgba(10, 147, 150, 0.18)" />`;
+    })
+    .join("");
+  const rawTicks = d3.ticks(domain.rawMin, domain.rawMax, 4);
+  const normalizedTicks = [0, 0.25, 0.5, 0.75, 1].map((tick) => domain.normMin + tick * (domain.normMax - domain.normMin));
+  const scoreTicks = d3.ticks(outMin, outMax, 4);
+  const grid = scoreTicks
+    .map((tick) => {
+      const py = scoreToPy(tick);
+      return `<line x1="${margin.left}" y1="${py.toFixed(2)}" x2="${width - margin.right}" y2="${py.toFixed(
         2
-      )}" height="${h.toFixed(2)}" fill="rgba(10, 147, 150, 0.18)" />`;
+      )}" stroke="#edf3f5" />`;
+    })
+    .join("");
+  const yTicks = scoreTicks
+    .map((tick) => {
+      const py = scoreToPy(tick);
+      return `
+        <line x1="${margin.left - 5}" y1="${py.toFixed(2)}" x2="${margin.left}" y2="${py.toFixed(2)}" stroke="#aabcc2" />
+        <text x="${margin.left - 8}" y="${(py + 3).toFixed(2)}" font-size="10" fill="#55656b" text-anchor="end">${esc(
+        formatAxisValue(tick)
+      )}</text>
+      `;
     })
     .join("");
 
   container.innerHTML = `
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Normalization curve">
       <rect x="0" y="0" width="${width}" height="${height}" rx="8" fill="#f7fbfc" />
+      ${grid}
       ${bars}
-      <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="#c5d3d7" />
-      <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${height - pad}" stroke="#c5d3d7" />
-      <path d="${path}" fill="none" stroke="#0a6c70" stroke-width="2" />
-      <text x="${pad - 6}" y="${height - pad + 14}" font-size="10" fill="#55656b">0</text>
-      <text x="${width - pad - 2}" y="${height - pad + 14}" font-size="10" fill="#55656b" text-anchor="end">1</text>
-      <text x="${pad - 10}" y="${pad + 4}" font-size="10" fill="#55656b" text-anchor="end">1</text>
-      <text x="${pad - 10}" y="${height - pad + 4}" font-size="10" fill="#55656b" text-anchor="end">0</text>
+      <line x1="${margin.left}" y1="${height - margin.bottom}" x2="${width - margin.right}" y2="${height - margin.bottom}" stroke="#c5d3d7" />
+      <line x1="${margin.left}" y1="${margin.top}" x2="${width - margin.right}" y2="${margin.top}" stroke="#dbe6e9" />
+      <line x1="${margin.left}" y1="${margin.top}" x2="${margin.left}" y2="${height - margin.bottom}" stroke="#c5d3d7" />
+      <path d="${path}" fill="none" stroke="#0a6c70" stroke-width="2.2" />
+      ${drawXAxisTicks(rawTicks, rawToPx, height - margin.bottom, 1, formatAxisValue)}
+      ${drawXAxisTicks(normalizedTicks, rawToPx, margin.top, -1, (tick) =>
+        formatAxisValue((tick - domain.normMin) / (domain.normMax - domain.normMin))
+      )}
+      ${yTicks}
+      <text x="${(margin.left + innerW / 2).toFixed(2)}" y="${height - 8}" font-size="10" fill="#55656b" text-anchor="middle">Raw value</text>
+      <text x="${(margin.left + innerW / 2).toFixed(
+        2
+      )}" y="14" font-size="10" fill="#55656b" text-anchor="middle">Normalized input (0-1)</text>
+      <text x="14" y="${(margin.top + innerH / 2).toFixed(
+        2
+      )}" font-size="10" fill="#55656b" text-anchor="middle" transform="rotate(-90 14 ${(margin.top + innerH / 2).toFixed(
+        2
+      )})">Score</text>
     </svg>
   `;
 }
@@ -628,6 +1008,7 @@ function removeRiskInputsBySource(source) {
 
 function createHazardExposureConfig() {
   if (!state.config) return;
+  const { outMin, outMax } = getGlobalScoreRange();
   state.config.hazard_exposure = {
     column: "hazard_exposure_index",
     normalization: {
@@ -635,8 +1016,8 @@ function createHazardExposureConfig() {
       direction: "high_worse",
       min: 0,
       max: 100,
-      out_min: 1,
-      out_max: 100,
+      out_min: outMin,
+      out_max: outMax,
     },
   };
 }
@@ -1191,12 +1572,7 @@ function renderPairwiseRows(node) {
       <label class="field">Categories (comma separated)
         <input data-cat-kind="categories" data-node-uid="${node._uid}" value="${esc((cat.categories || []).join(","))}" />
       </label>
-      <label class="field">Out Min
-        <input data-node-uid="${node._uid}" data-node-path="indicator.categorical.out_min" data-value-type="number" value="${esc(cat.out_min)}" />
-      </label>
-      <label class="field">Out Max
-        <input data-node-uid="${node._uid}" data-node-path="indicator.categorical.out_max" data-value-type="number" value="${esc(cat.out_max)}" />
-      </label>
+      <div class="hint">Pairwise scores are rescaled to the global scoring range at the top of the page.</div>
     </div>
     <div class="stack">
       ${rows}
@@ -1282,18 +1658,7 @@ function renderCategoricalEditor(node) {
         node.indicator.categorical.mode === "pairwise"
           ? renderPairwiseRows(node)
           : `
-            <div class="field-grid">
-              <label class="field">Out Min
-                <input data-node-uid="${node._uid}" data-node-path="indicator.categorical.out_min" data-value-type="number" value="${esc(
-                  node.indicator.categorical.out_min
-                )}" />
-              </label>
-              <label class="field">Out Max
-                <input data-node-uid="${node._uid}" data-node-path="indicator.categorical.out_max" data-value-type="number" value="${esc(
-                  node.indicator.categorical.out_max
-                )}" />
-              </label>
-            </div>
+            <div class="hint">Explicit categorical scores follow the global scoring range at the top of the page.</div>
             ${renderExplicitRows(node)}
           `
       }
@@ -1452,7 +1817,11 @@ function renderTreeRow(node, treeKey, isRoot) {
 
 function renderEditors() {
   if (!state.config) return;
+  renderGlobalControls();
   renderUnifiedTreeViz();
+  if (scoringModalEl?.classList.contains("open") && state.scoringModalView) {
+    renderScoringModal(state.scoringModalView);
+  }
 }
 
 async function loadDefaultConfig() {
@@ -1483,6 +1852,7 @@ function cleanNodeForApi(node) {
 
 function buildApiConfig() {
   const cfg = deepClone(state.config);
+  ensureScoringSchema(cfg);
   TREE_KEYS.forEach((key) => {
     if (cfg[key]) cfg[key] = cleanNodeForApi(cfg[key]);
     else delete cfg[key];
@@ -1504,7 +1874,31 @@ function validateTree(node, pathLabel) {
   return null;
 }
 
+function validateScoringConfig(cfg) {
+  const scoring = cfg?.scoring || {};
+  const outMin = Number(scoring.out_min);
+  const outMax = Number(scoring.out_max);
+  if (!Number.isFinite(outMin) || !Number.isFinite(outMax)) return "Global scoring range must be numeric.";
+  if (outMax <= outMin) return "Global scoring max must be greater than min.";
+  if (String(cfg?.risk_aggregation?.method || "").toLowerCase() === "weighted_geometric_mean" && outMin < 0) {
+    return "Global scoring min must be 0 or higher for weighted_geometric_mean risk aggregation.";
+  }
+  const categories = Array.isArray(scoring.categories) ? scoring.categories : [];
+  if (!categories.length) return "Define at least one risk category band.";
+  for (let i = 0; i < categories.length; i += 1) {
+    const category = categories[i] || {};
+    if (!String(category.label || "").trim()) return `Risk category ${i + 1} is missing a label.`;
+    if (!Number.isFinite(Number(category.min)) || !Number.isFinite(Number(category.max))) {
+      return `Risk category ${i + 1} needs numeric min and max values.`;
+    }
+    if (Number(category.max) < Number(category.min)) return `Risk category ${i + 1} has max smaller than min.`;
+  }
+  return null;
+}
+
 function validateBeforeRun(cfg) {
+  const scoringError = validateScoringConfig(cfg);
+  if (scoringError) return scoringError;
   const riskInputs = Array.isArray(cfg?.risk_aggregation?.inputs) ? cfg.risk_aggregation.inputs : [];
   if (!riskInputs.length) return "Risk aggregation needs at least one input.";
   const sources = new Set(riskInputs.map((x) => String(x?.source || "")).filter(Boolean));
@@ -1674,7 +2068,7 @@ function ensureCategoricalCategories(node) {
   const cat = node.indicator.categorical;
   cat.mode = cat.mode || "explicit_scores";
   cat.out_min = cat.out_min === undefined ? 1 : cat.out_min;
-  cat.out_max = cat.out_max === undefined ? 100 : cat.out_max;
+  cat.out_max = cat.out_max === undefined ? 5 : cat.out_max;
   cat.scores = cat.scores || {};
   cat.categories = Array.isArray(cat.categories) ? cat.categories : [];
   cat.comparisons = Array.isArray(cat.comparisons) ? cat.comparisons : [];
@@ -1705,6 +2099,13 @@ function attachUiEvents() {
     if (!(t instanceof HTMLElement)) return;
 
     if (t.dataset.globalPath) {
+      if (t.dataset.globalPath === "scoring.out_min" || t.dataset.globalPath === "scoring.out_max") {
+        const prevMin = Number(state.config?.scoring?.out_min);
+        const prevMax = Number(state.config?.scoring?.out_max);
+        setByPath(state.config, t.dataset.globalPath, parseInputValue(t));
+        applyGlobalScoreRange(prevMin, prevMax, state.config.scoring.out_min, state.config.scoring.out_max);
+        return;
+      }
       setByPath(state.config, t.dataset.globalPath, parseInputValue(t));
       return;
     }
@@ -1714,20 +2115,21 @@ function attachUiEvents() {
       if (!info) return;
       setByPath(info.node, t.dataset.nodePath, parseInputValue(t));
       if (t.dataset.nodePath === "indicator.type") {
+        const { outMin, outMax } = getGlobalScoreRange();
         if (info.node.indicator.type === "numeric") {
           info.node.indicator.normalization = info.node.indicator.normalization || {
             method: "linear",
             direction: "high_worse",
-            out_min: 1,
-            out_max: 100,
+            out_min: outMin,
+            out_max: outMax,
           };
           delete info.node.indicator.categorical;
         } else {
           info.node.indicator.categorical = info.node.indicator.categorical || {
             mode: "explicit_scores",
             scores: {},
-            out_min: 1,
-            out_max: 100,
+            out_min: outMin,
+            out_max: outMax,
             categories: [],
             comparisons: [],
           };
@@ -1785,6 +2187,11 @@ function attachUiEvents() {
     if (!(t instanceof HTMLElement)) return;
     const action = t.dataset.action;
     if (!action) return;
+
+    if (action === "open-scoring-modal") {
+      renderScoringModal(t.dataset.scoringView || "range");
+      return;
+    }
 
     if (action === "toggle-node") {
       const treeKey = t.dataset.treeKey;
@@ -1900,6 +2307,40 @@ function attachUiEvents() {
       return;
     }
 
+    if (action === "reset-risk-categories") {
+      const scoring = state.config?.scoring;
+      if (!scoring) return;
+      scoring.categories = buildDefaultRiskCategories(scoring.out_min, scoring.out_max);
+      renderEditors();
+      return;
+    }
+
+    if (action === "add-risk-category") {
+      const scoring = state.config?.scoring;
+      if (!scoring) return;
+      const categories = Array.isArray(scoring.categories) ? scoring.categories : [];
+      const last = categories[categories.length - 1];
+      const fallbackMin = Number(scoring.out_min);
+      const fallbackMax = Number(scoring.out_max);
+      categories.push({
+        label: `Risk Category ${categories.length + 1}`,
+        min: Number.isFinite(Number(last?.max)) ? Number(last.max) : fallbackMin,
+        max: fallbackMax,
+      });
+      scoring.categories = categories;
+      renderEditors();
+      return;
+    }
+
+    if (action === "remove-risk-category") {
+      const idx = Number(t.dataset.categoryIdx);
+      const categories = Array.isArray(state.config?.scoring?.categories) ? state.config.scoring.categories : [];
+      if (!Number.isFinite(idx) || idx < 0 || idx >= categories.length) return;
+      categories.splice(idx, 1);
+      renderEditors();
+      return;
+    }
+
     if (action === "remove-score-row") {
       const info = findNodeGlobal(t.dataset.nodeUid);
       if (!info) return;
@@ -2009,6 +2450,12 @@ if (nodeModalCloseEl) nodeModalCloseEl.addEventListener("click", closeNodeEditor
 if (nodeModalEl) {
   nodeModalEl.addEventListener("click", (e) => {
     if (e.target === nodeModalEl) closeNodeEditor();
+  });
+}
+if (scoringModalCloseEl) scoringModalCloseEl.addEventListener("click", closeScoringModal);
+if (scoringModalEl) {
+  scoringModalEl.addEventListener("click", (e) => {
+    if (e.target === scoringModalEl) closeScoringModal();
   });
 }
 if (nodeModalDeleteEl) {

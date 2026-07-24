@@ -16,7 +16,7 @@
     <main class="layout mode-inputs" id="splitLayout">
       <section class="panel inputs-panel">
         <div class="inputs-header">
-          <h1>INFORM-RISK Spatial Multi-Criteria Evaluation</h1>
+          <h2>InformRiskChanges</h2>
           <p class="sub">
             Upload a vector file (<code>.zip</code> shapefile or <code>.geojson</code>), visually build the tree, then compute
             Vulnerability, Lack of Coping Capacity, and Risk.
@@ -43,6 +43,8 @@
             <button id="loadDefaultBtn">Load INFORM Default Config</button>
             <button id="runBtn">Run Calculation</button>
           </div>
+
+          <div id="globalControls"></div>
         </div>
 
         <details id="treePanel" class="tree-panel" open>
@@ -82,6 +84,16 @@
         <div class="modal-actions">
           <button id="nodeModalDelete" type="button" class="tiny-btn danger-btn">Delete Node</button>
         </div>
+      </div>
+    </div>
+
+    <div id="scoringModal" class="modal" aria-hidden="true">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-head">
+          <h3 id="scoringModalTitle">Scoring Settings</h3>
+          <button id="scoringModalClose" type="button" class="tiny-btn">Close</button>
+        </div>
+        <div id="scoringModalBody"></div>
       </div>
     </div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>

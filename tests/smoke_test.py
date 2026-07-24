@@ -42,6 +42,7 @@ def run_smoke_test() -> None:
         "vulnerability_index",
         "lack_of_coping_capacity_index",
         "inform_risk_index",
+        "inform_risk_category",
     }
     missing = expected_cols - set(out.columns)
     if missing:
@@ -49,6 +50,9 @@ def run_smoke_test() -> None:
 
     if not summary.get("stats"):
         raise RuntimeError("Summary stats were not produced.")
+
+    if not summary.get("risk_categories", {}).get("counts"):
+        raise RuntimeError("Risk category summary was not produced.")
 
     if out["inform_risk_index"].isna().any():
         raise RuntimeError("Risk index contains NaN values.")

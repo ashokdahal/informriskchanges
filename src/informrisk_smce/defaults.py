@@ -8,7 +8,7 @@ def _numeric_indicator(
     min_v: float | None = None,
     max_v: float | None = None,
 ) -> dict:
-    norm = {"method": method, "direction": direction, "out_min": 1, "out_max": 100}
+    norm = {"method": method, "direction": direction, "out_min": 1, "out_max": 5}
     if min_v is not None:
         norm["min"] = min_v
     if max_v is not None:
@@ -25,9 +25,20 @@ def default_smce_config() -> dict:
     """
     return {
         "meta": {"name": "INFORM-style SMCE", "version": "0.1.0"},
+        "scoring": {
+            "out_min": 1,
+            "out_max": 5,
+            "categories": [
+                {"label": "Very Low", "min": 1, "max": 1.8},
+                {"label": "Low", "min": 1.8, "max": 2.6},
+                {"label": "Medium", "min": 2.6, "max": 3.4},
+                {"label": "High", "min": 3.4, "max": 4.2},
+                {"label": "Very High", "min": 4.2, "max": 5},
+            ],
+        },
         "hazard_exposure": {
             "column": "hazard_exposure_index",
-            "normalization": {"method": "linear", "direction": "high_worse", "min": 0, "max": 100, "out_min": 1, "out_max": 100},
+            "normalization": {"method": "linear", "direction": "high_worse", "min": 0, "max": 100, "out_min": 1, "out_max": 5},
         },
         "vulnerability_tree": {
             "id": "vulnerability_index",
@@ -100,5 +111,6 @@ def default_smce_config() -> dict:
             "vulnerability_index": "vulnerability_index",
             "lack_of_coping_capacity_index": "lack_of_coping_capacity_index",
             "risk_index": "inform_risk_index",
+            "risk_category": "inform_risk_category",
         },
     }
